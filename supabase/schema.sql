@@ -1,44 +1,53 @@
 -- ================================================================
 -- PLACEMENT CELL PORTAL: ENTERPRISE DATABASE SCHEMA & RLS POLICIES
--- PostgreSQL / Supabase Schema Definition
+-- Supabase (PostgreSQL) Schema Definition
 -- ================================================================
 
 -- Enable UUID extension
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- 1. USER ROLES ENUM
-CREATE TYPE app_role AS ENUM (
-  'STUDENT',
-  'PLACEMENT_ADMIN',
-  'PLACEMENT_OFFICER',
-  'RECRUITER',
-  'ALUMNI',
-  'INTERNSHIP_COORDINATOR'
-);
+DO $$ BEGIN
+  CREATE TYPE app_role AS ENUM (
+    'STUDENT',
+    'PLACEMENT_ADMIN',
+    'PLACEMENT_OFFICER',
+    'RECRUITER',
+    'ALUMNI',
+    'INTERNSHIP_COORDINATOR'
+  );
+EXCEPTION WHEN duplicate_object THEN null;
+END $$;
 
 -- 2. APPLICATION STATUS ENUM
-CREATE TYPE app_status AS ENUM (
-  'Applied',
-  'Under Review',
-  'Shortlisted',
-  'Assessment',
-  'Technical Interview',
-  'HR Interview',
-  'Selected',
-  'Rejected'
-);
+DO $$ BEGIN
+  CREATE TYPE app_status AS ENUM (
+    'Applied',
+    'Under Review',
+    'Shortlisted',
+    'Assessment',
+    'Technical Interview',
+    'HR Interview',
+    'Selected',
+    'Rejected'
+  );
+EXCEPTION WHEN duplicate_object THEN null;
+END $$;
 
 -- 3. DRIVE STATUS ENUM
-CREATE TYPE drive_status AS ENUM (
-  'Draft',
-  'Published',
-  'Applications Open',
-  'Applications Closed',
-  'Shortlisting',
-  'Interviewing',
-  'Completed',
-  'Cancelled'
-);
+DO $$ BEGIN
+  CREATE TYPE drive_status AS ENUM (
+    'Draft',
+    'Published',
+    'Applications Open',
+    'Applications Closed',
+    'Shortlisting',
+    'Interviewing',
+    'Completed',
+    'Cancelled'
+  );
+EXCEPTION WHEN duplicate_object THEN null;
+END $$;
 
 -- 4. PROFILES TABLE (Linked with auth.users)
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -147,14 +156,14 @@ CREATE TABLE IF NOT EXISTS public.application_status_history (
   status app_status NOT NULL,
   round_name TEXT NOT NULL,
   remarks TEXT,
-  updated_by UUID REFERENCES public.profiles(id),
+  updated_by TEXT,
   timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- 10. INTERVIEWS TABLE
 CREATE TABLE IF NOT EXISTS public.interviews (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  application_id UUID NOT NULL REFERENCES public.drive_applications(id) ON DELETE CASCADE,
+  application_id UUID REFERENCES public.drive_applications(id) ON DELETE CASCADE,
   drive_id UUID NOT NULL REFERENCES public.placement_drives(id) ON DELETE CASCADE,
   student_id UUID NOT NULL REFERENCES public.student_profiles(id) ON DELETE CASCADE,
   round_name TEXT NOT NULL,
@@ -266,7 +275,22 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 16. AI JOB SUMMARIES
+-- 16. INTERNSHIP NOC REQUESTS
+CREATE TABLE IF NOT EXISTS public.noc_requests (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  student_name TEXT NOT NULL,
+  university_id TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  duration TEXT NOT NULL,
+  stipend TEXT NOT NULL,
+  start_date DATE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending Verification',
+  remarks TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 17. AI JOB SUMMARIES
 CREATE TABLE IF NOT EXISTS public.ai_job_summaries (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   drive_id UUID REFERENCES public.placement_drives(id) ON DELETE CASCADE,
@@ -286,19 +310,21 @@ ALTER TABLE public.application_status_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.interviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.noc_requests ENABLE ROW LEVEL SECURITY;
 
--- Profiles: Users can read all university profiles, but can only update their own
+DROP POLICY IF EXISTS "Public profiles are viewable by authenticated users" ON public.profiles;
 CREATE POLICY "Public profiles are viewable by authenticated users"
   ON public.profiles FOR SELECT
   TO authenticated
   USING (true);
 
+DROP POLICY IF EXISTS "Users can update their own profile" ON public.profiles;
 CREATE POLICY "Users can update their own profile"
   ON public.profiles FOR UPDATE
   TO authenticated
   USING (auth.uid() = id);
 
--- Student Profiles: Students view/edit their own; Admins/Officers view all
+DROP POLICY IF EXISTS "Students can view own profile" ON public.student_profiles;
 CREATE POLICY "Students can view own profile"
   ON public.student_profiles FOR SELECT
   TO authenticated
@@ -307,16 +333,17 @@ CREATE POLICY "Students can view own profile"
     EXISTS (
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
-      AND profiles.role IN ('PLACEMENT_ADMIN', 'PLACEMENT_OFFICER', 'RECRUITER')
+      AND profiles.role IN ('PLACEMENT_ADMIN', 'PLACEMENT_OFFICER', 'RECRUITER', 'INTERNSHIP_COORDINATOR')
     )
   );
 
+DROP POLICY IF EXISTS "Students can update own profile" ON public.student_profiles;
 CREATE POLICY "Students can update own profile"
   ON public.student_profiles FOR UPDATE
   TO authenticated
   USING (user_id = auth.uid());
 
--- Placement Drives: Published drives visible to all authenticated; creation/editing restricted to Admins/Officers
+DROP POLICY IF EXISTS "Anyone authenticated can view published drives" ON public.placement_drives;
 CREATE POLICY "Anyone authenticated can view published drives"
   ON public.placement_drives FOR SELECT
   TO authenticated
@@ -329,6 +356,7 @@ CREATE POLICY "Anyone authenticated can view published drives"
     )
   );
 
+DROP POLICY IF EXISTS "Admins and officers can manage drives" ON public.placement_drives;
 CREATE POLICY "Admins and officers can manage drives"
   ON public.placement_drives FOR ALL
   TO authenticated
@@ -340,7 +368,7 @@ CREATE POLICY "Admins and officers can manage drives"
     )
   );
 
--- Applications: Students can see their own applications; Admins/Officers can see all
+DROP POLICY IF EXISTS "Students see own applications" ON public.drive_applications;
 CREATE POLICY "Students see own applications"
   ON public.drive_applications FOR SELECT
   TO authenticated
@@ -353,6 +381,7 @@ CREATE POLICY "Students see own applications"
     )
   );
 
+DROP POLICY IF EXISTS "Students can submit application" ON public.drive_applications;
 CREATE POLICY "Students can submit application"
   ON public.drive_applications FOR INSERT
   TO authenticated
@@ -360,6 +389,7 @@ CREATE POLICY "Students can submit application"
     student_id IN (SELECT id FROM public.student_profiles WHERE user_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "Admins and officers can update applications" ON public.drive_applications;
 CREATE POLICY "Admins and officers can update applications"
   ON public.drive_applications FOR UPDATE
   TO authenticated
@@ -371,18 +401,19 @@ CREATE POLICY "Admins and officers can update applications"
     )
   );
 
--- Notifications: Only target user can view and update
+DROP POLICY IF EXISTS "Users can see own notifications" ON public.notifications;
 CREATE POLICY "Users can see own notifications"
   ON public.notifications FOR SELECT
   TO authenticated
   USING (user_id = auth.uid());
 
+DROP POLICY IF EXISTS "Users can mark own notifications as read" ON public.notifications;
 CREATE POLICY "Users can mark own notifications as read"
   ON public.notifications FOR UPDATE
   TO authenticated
   USING (user_id = auth.uid());
 
--- Audit logs: Viewable only by Placement Admin
+DROP POLICY IF EXISTS "Admins can view audit logs" ON public.audit_logs;
 CREATE POLICY "Admins can view audit logs"
   ON public.audit_logs FOR SELECT
   TO authenticated
@@ -391,6 +422,18 @@ CREATE POLICY "Admins can view audit logs"
       SELECT 1 FROM public.profiles
       WHERE profiles.id = auth.uid()
       AND profiles.role = 'PLACEMENT_ADMIN'
+    )
+  );
+
+DROP POLICY IF EXISTS "Coordinators and admins can manage NOC requests" ON public.noc_requests;
+CREATE POLICY "Coordinators and admins can manage NOC requests"
+  ON public.noc_requests FOR ALL
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles
+      WHERE profiles.id = auth.uid()
+      AND profiles.role IN ('PLACEMENT_ADMIN', 'INTERNSHIP_COORDINATOR')
     )
   );
 
